@@ -446,6 +446,20 @@ checked against the molecular signature, and only paired comparisons are reporte
   sheet as corrected from the records (I, J and K swapped) and the flipJ labelling (only J
   swapped). Because per-animal means do not depend on labels, the second labelling is obtained
   by exchanging the genotypes of I and K, with no rerun of the earlier phases.
+* **PCA labelling of the males (November 25, 2026).** The male-label PCA and the hallmark
+  metabolites showed slide I holding two Controls and slide K two knockouts (cKO-421 and cKO-420
+  the reverse of the sample sheet, pending genotyping). Under this labelling (`pca`) the knockouts
+  are 418, 420 and 423 and the Controls 421, 422 and 424. Slide J stays a within-slide pair; I and
+  K are paired across slides by position (I_421 with K_418, both Top; I_422 with K_420, both
+  Bottom), all four imaged in the same run. Cross-slide pairs do not remove slide-to-slide
+  differences, so these two pairs are noisier than a within-slide pair.
+* **Do the males follow the females?** For the lipids significant in females in each region,
+  the male fold change is plotted against the female one under each labelling, with the Spearman
+  correlation, the share moving in the same direction (binomial test against 50%) and the slope.
+  The right labels should give a clear positive trend even where single male lipids are not
+  significant. The PCA labels were chosen from the female signature, so some agreement is
+  expected by construction; the CLN3 hallmark metabolites GPI and GPG, which are not in the
+  lipid set, are tabulated per male section as an independent check.
 * **Four-quadrant comparison.** Female against male log2 fold change per lipid and region,
   classed as significant in both sexes in the same direction, in both but opposite, in one sex
   only, or in neither (q < 0.05 in each sex's own test; also shown at nominal p < 0.05).
