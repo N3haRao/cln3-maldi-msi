@@ -44,7 +44,9 @@ declare -A TIME=([01]=01:00:00 [02]=01:00:00 [03]=08:00:00 [04]=10:00:00 [05]=01
                  [06]=03:00:00 [07]=06:00:00 [08]=06:00:00 [09]=04:00:00 [09b]=04:00:00 [09c]=00:30:00 [09d]=00:30:00 [10]=00:30:00 [11]=00:30:00)
 # memory per phase: the phases that hold the whole pixels x peaks matrix get more (no peak cap
 # since 11/24/2026, see peaks.max_peaks). Everything else keeps the 32 GB of job_phase.sbatch.
-declare -A MEM=([04]=96G [05]=64G [06]=96G [07]=64G [08]=96G [09]=96G [09b]=96G)
+# Sized on the first uncapped run (18,698 peaks in lip_pos = 17.7 GB per copy): 06 holds up to
+# three copies, the others one or two. 60 GB lets two jobs share a 128 GB node.
+declare -A MEM=([04]=60G [05]=60G [06]=96G [07]=60G [08]=60G [09]=60G [09b]=60G)
 ORDER=(03 04 05 06 07 08 09 09b 09c)
 
 # phase string comparison: run phase P if P >= FROM
