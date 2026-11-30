@@ -21,6 +21,11 @@ What it does, from 09's per-animal means (nothing is recomputed from pixels):
                have their two genotypes swapped relative to the sample sheet), e.g.
                corrected = sample sheet as it is (I, J, K swapped by the records) and
                flipJ = only J swapped (I and K back as originally recorded).
+  follow-up    for the lipids significant in females, per region: male against female fold
+               change under each labelling, with the Spearman r and the share moving in the
+               same direction (decided 11/25/2026), plus the CLN3 hallmark
+               metabolites (GPI, GPG) per male section as a check that is independent of the
+               lipid set.
   quadrants    female log2FC (x) against male log2FC (y) per lipid and region, coloured by
                where it is significant: both same direction, both opposite, female only,
                male only, neither. Counted at q < alpha and, as a looser view, at p < alpha.
@@ -138,17 +143,47 @@ def wide_log2(ctx, L, unit):
     return np.log2(W + stats.pseudocount(W))
 
 
-def pair_diffs(Lg, info, slides, ctl, mut, swap):
-    """slides x lipids of log2(KO) - log2(Control); slides in `swap` have genotypes exchanged."""
-    out = {}
+def pairs_for(info, slides, ctl, mut, spec):
+    """The (name, Control animal, knockout animal) pairs of one labelling.
+
+    spec is either a list of slides whose two genotypes are swapped relative to the sample sheet
+    (each slide is one pair, named by its letter), or {"pairs": [[control_id, knockout_id], ...]}
+    with the animals given directly; a pair within one slide is named by the slide, a pair across
+    slides by both sections (e.g. I_421-K_418)."""
+    if isinstance(spec, dict):
+        out = []
+        for c, k in spec.get("pairs", []):
+            if c not in info.index or k not in info.index:
+                raise ValueError(f"male labelling pair {c}, {k}: animal not in the sample sheet")
+            sc, sk = info.at[c, "slide"], info.at[k, "slide"]
+            out.append((sc if sc == sk else f"{info.at[c, 'short']}-{info.at[k, 'short']}", c, k))
+        return out
+    out = []
     for s in slides:
         sub = info[info.slide == s]
         g = sub["genotype"].copy()
-        if s in swap:
+        if s in (spec or []):
             g = g.map({ctl: mut, mut: ctl})
         k, c = sub.index[g == mut], sub.index[g == ctl]
-        if len(k) and len(c) and k[0] in Lg.index and c[0] in Lg.index:
-            out[s] = Lg.loc[k[0]] - Lg.loc[c[0]]
+        if len(k) and len(c):
+            out.append((s, c[0], k[0]))
+    return out
+
+
+def genotypes_for(info, slides, ctl, mut, spec) -> dict:
+    """animal -> genotype under one labelling."""
+    return {a: g for _, c, k in pairs_for(info, slides, ctl, mut, spec) for a, g in ((c, ctl), (k, mut))}
+
+
+def describe_labelling(spec) -> str:
+    if isinstance(spec, dict):
+        return "pairs " + ", ".join(f"{c} (Control) with {k} (KO)" for c, k in spec.get("pairs", []))
+    return f"sample sheet with {', '.join(spec) if spec else 'no'} slide(s) swapped"
+
+
+def pair_diffs(Lg, pairs):
+    """pairs x lipids of log2(KO) - log2(Control), for (name, control, knockout) pairs."""
+    out = {name: Lg.loc[k] - Lg.loc[c] for name, c, k in pairs if c in Lg.index and k in Lg.index}
     return pd.DataFrame(out).T
 
 
@@ -337,6 +372,8 @@ def main():
     info["short"] = [short_id(a, s) for a, s in zip(info.index, info.slide)]
     fem = sorted(info.loc[info.sex == "Female", "slide"].unique())
     mal = sorted(info.loc[info.sex == "Male", "slide"].unique())
+    fem_pairs = pairs_for(info, fem, ctl, mut, [])
+    male_pairs = {lab: pairs_for(info, mal, ctl, mut, spec) for lab, spec in labelings.items()}
 
     L = lipid_set(ctx, lip_modes, log)
     if L.empty:
@@ -348,8 +385,7 @@ def main():
 
     S.h("Design")
     S.p(f"Paired by slide throughout. Females: slides {', '.join(fem)} (3 pairs). Males: slides {', '.join(mal)}, "
-        "under each labelling: " + "; ".join(f"**{k}** = sample sheet with {', '.join(v) if v else 'no'} slide(s) swapped"
-                                              for k, v in labelings.items()) + ". "
+        "under each labelling: " + "; ".join(f"**{k}** = {describe_labelling(v)}" for k, v in labelings.items()) + ". "
         f"Lipid set: {len(L)} unique quality-controlled lipids ({(L['mode'] == 'lip_neg').sum()} measured in negative, "
         f"{(L['mode'] == 'lip_pos').sum()} in positive mode; one ion per lipid). Regions: "
         + ", ".join(figstyle.region_name(u) for u in regions) + f". Single lipids: moderated t, BH within each region; "
@@ -391,13 +427,13 @@ def main():
     for u in regions:
         Lg = wide_log2(ctx, L, u)
         Lg_by_unit[u] = Lg
-        Df = pair_diffs(Lg, info, fem, ctl, mut, [])
+        Df = pair_diffs(Lg, fem_pairs)
         R = test_pairs(Df, alpha)
         R.insert(0, "analysis", "female")
         R.insert(0, "unit", u)
         allres.append(R)
-        for lab, swap in labelings.items():
-            Dm = pair_diffs(Lg, info, mal, ctl, mut, list(swap))
+        for lab in labelings:
+            Dm = pair_diffs(Lg, male_pairs[lab])
             Rm = test_pairs(Dm, alpha)
             Rm.insert(0, "analysis", f"male_{lab}")
             Rm.insert(0, "unit", u)
@@ -561,6 +597,101 @@ def main():
     S.p(f"The same at nominal p < {alpha:g} (looser, for trends only):")
     S.table(QP.reset_index())
 
+    # ---- do the males follow the female changes? -------------------------------------------
+    # Only the lipids significant in females, per region: male fold change (y) against female
+    # fold change (x). With the right male labels the males should follow the same trend even
+    # where no single lipid is significant (they have only three pairs and smaller effects).
+    S.h("Do the males follow the female changes?")
+    vrows, vparts = [], []
+    Fs = F[F.significant]
+    for lab in labelings:
+        M = RES[RES.analysis == f"male_{lab}"][["unit", "lipid", "log2fc", "p", "n_pairs_up", "n_pairs"]]
+        J = Fs[["unit", "lipid", "lipid_class", "log2fc", "p", "q"]].merge(M, on=["unit", "lipid"], suffixes=("_f", "_m"))
+        J = J.dropna(subset=["log2fc_f", "log2fc_m"])
+        J.insert(0, "labeling", lab)
+        vparts.append(J)
+        for u in regions:
+            g = J[J.unit == u]
+            if len(g) < 5:
+                continue
+            rho, prho = sst.spearmanr(g.log2fc_f, g.log2fc_m)
+            same = int((np.sign(g.log2fc_f) == np.sign(g.log2fc_m)).sum())
+            vrows.append({"labeling": lab, "unit": u, "female_significant": len(g), "spearman_r": rho, "p_spearman": prho,
+                          "same_direction": same, "same_direction_pct": 100 * same / len(g),
+                          "p_same_direction": sst.binomtest(same, len(g), 0.5, alternative="greater").pvalue,
+                          "slope_male_on_female": float(np.polyfit(g.log2fc_f, g.log2fc_m, 1)[0])})
+    V = pd.DataFrame(vrows)
+    VJ = pd.concat(vparts, ignore_index=True) if vparts else pd.DataFrame()
+    if len(V):
+        V.to_csv(out("female_sig_vs_male.csv"), index=False)
+        VJ.to_csv(out("female_sig_vs_male_lipids.csv"), index=False)
+        S.p(f"For the lipids significant in females (q < {alpha:g}) in each region: Spearman correlation between the female "
+            "and male fold changes, and how many move in the same direction in males (binomial test against 50%). "
+            "Slope: male change per unit of female change (1 = same size). Under each male labelling:")
+        show = V.copy()
+        show["same direction"] = [f"{a}/{b} ({c:.0f}%)" for a, b, c in zip(show.same_direction, show.female_significant, show.same_direction_pct)]
+        S.table(show[["labeling", "unit", "female_significant", "spearman_r", "p_spearman", "same direction",
+                      "p_same_direction", "slope_male_on_female"]].round(4), max_rows=60)
+        regs = [u for u in regions if (V.unit == u).any()]
+        for lab in labelings:
+            ncol = 3 if len(regs) > 4 else max(len(regs), 1)
+            nrow = int(np.ceil(len(regs) / ncol))
+            fig, axes = plt.subplots(nrow, ncol, figsize=(4.3 * ncol, 4.1 * nrow), squeeze=False,
+                                     gridspec_kw={"hspace": 0.45, "wspace": 0.3})
+            vlab = []
+            for ax, u in zip(axes.ravel(), regs):
+                g = VJ[(VJ.labeling == lab) & (VJ.unit == u)]
+                v = V[(V.labeling == lab) & (V.unit == u)].iloc[0]
+                col = np.where(g.log2fc_f > 0, MAG, "#000000")
+                ax.scatter(g.log2fc_f, g.log2fc_m, s=16, c=col, edgecolors="none", zorder=3)
+                lim = np.nanmax(np.abs(np.r_[g.log2fc_f, g.log2fc_m, 0.1])) * 1.1
+                ax.set_xlim(-lim, lim); ax.set_ylim(-lim, lim)  # noqa: E702
+                ax.axhline(0, color="#999999", lw=0.5); ax.axvline(0, color="#999999", lw=0.5)  # noqa: E702
+                ax.plot([-lim, lim], [-lim, lim], color="#999999", lw=0.5, ls=":")
+                xs = np.array([-lim, lim])
+                b1, b0 = np.polyfit(g.log2fc_f, g.log2fc_m, 1)
+                ax.plot(xs, b0 + b1 * xs, color="#777777", lw=0.9)
+                ax.text(0.03, 0.97, f"r = {v.spearman_r:.2f}\nsame direction {v.same_direction}/{v.female_significant}",
+                        transform=ax.transAxes, va="top", fontsize=7)
+                ax.set_title(figstyle.region_name(u))
+                ax.set_xlabel("log2 FC, females")
+                ax.set_ylabel(f"log2 FC, males ({lab})")
+                top = g.nsmallest(6, "p_f")
+                vlab.append((ax, top.log2fc_f.to_numpy(), top.log2fc_m.to_numpy(), top.lipid.tolist()))
+            for ax in axes.ravel()[len(regs):]:
+                ax.set_visible(False)
+            figstyle.title(fig, f"Lipids that change in females: the males under the {lab} labelling")
+            for ax_, xs_, ys_, labs in vlab:
+                figstyle.label_points(ax_, xs_, ys_, labs)
+            S.fig(fig, f"female_sig_vs_male_{lab}.png", caption=(
+                f"Each point is a lipid significant in females (q < {alpha:g}) in that region: female fold change (x) "
+                f"against the male fold change with the {lab} labelling (y). Magenta, higher in female knockouts; black, "
+                "lower. Dotted line, equal change in both sexes; grey line, least-squares fit. r, Spearman correlation."))
+
+    # the CLN3 hallmark metabolites per male section: not part of the lipid set, so they are an
+    # independent check of the labels
+    mp_ = ctx.output_root / "results" / "09_differential" / "met_neg" / "class_values_per_animal.csv"
+    HM = pd.DataFrame()
+    if mp_.exists():
+        CVm = pd.read_csv(mp_)
+        CVm = CVm[(CVm.unit == "whole_section") & CVm.feature.isin(C.get("marker_features", ["GPI", "GPG"]))]
+        if len(CVm):
+            W = CVm.pivot_table(index="animal_id", columns="feature", values="value")
+            males = [a for a in info.index if info.at[a, "sex"] == "Male" and a in W.index]
+            Wm = np.log2(W.loc[males])
+            HM = (Wm - Wm.mean()).add_prefix("log2_vs_male_mean_")
+            HM.insert(0, "section", [info.at[a, "short"] for a in HM.index])
+            HM.insert(1, "genotype_in_sheet", [info.at[a, "genotype"] for a in HM.index])
+            for lab, spec in labelings.items():
+                gm = genotypes_for(info, mal, ctl, mut, spec)
+                HM[f"genotype_{lab}"] = [gm.get(a, "") for a in HM.index]
+            HM = HM.reset_index()
+            HM.to_csv(out("male_hallmark_metabolites.csv"), index=False)
+            S.p("CLN3 hallmark metabolites in each male section (whole section, metabolite mode; log2 relative to the mean "
+                "of the six male sections, all imaged in one run). These metabolites are not in the lipid set, so they "
+                "check the labels independently of the lipid signature: knockout sections should be high.")
+            S.table(HM.round(2))
+
     # ---- male labels from the molecular signature ----------------------------------------
     S.h("Male labels from the molecular signature")
     sig_rows, pca_rows = [], []
@@ -622,7 +753,7 @@ def main():
     # signature score: Top - Bottom of each male slide vs the female KO - Control profile
     for u in regions:
         Lg = Lg_by_unit[u]
-        fsig = pair_diffs(Lg, info, fem, ctl, mut, []).mean()
+        fsig = pair_diffs(Lg, fem_pairs).mean()
         for s in mal:
             sub = info[info.slide == s]
             top = sub.index[sub.position_on_slide == "Top"]
@@ -649,13 +780,18 @@ def main():
                 b = sub.index[sub.position_on_slide == "Bottom"][0]
                 vals.append(np.log2(g.get(t, np.nan) / g.get(b, np.nan)) if g.get(b, 0) else np.nan)
             SIG[f"log2_{f}_top_vs_bottom"] = vals
-    for lab, swap in labelings.items():
-        # under this labelling, is the Top section of each male slide the KO?
-        def top_is_ko(s):
+    for lab, spec in labelings.items():
+        # under this labelling, is the Top section of each male slide the KO? (NaN when both
+        # sections of the slide have the same genotype, where a Top/Bottom score says nothing)
+        gmap = genotypes_for(info, mal, ctl, mut, spec)
+
+        def top_is_ko(s, gmap=gmap):
             sub = info[info.slide == s]
-            g = sub.set_index("position_on_slide")["genotype"].get("Top")
-            return (g == mut) != (s in swap)
-        SIG[f"agrees_with_{lab}"] = [((r > 0) == top_is_ko(s)) if np.isfinite(r) else np.nan
+            t = sub.index[sub.position_on_slide == "Top"][0]
+            b = sub.index[sub.position_on_slide == "Bottom"][0]
+            gt, gb = gmap.get(t), gmap.get(b)
+            return None if gt is None or gb is None or gt == gb else gt == mut
+        SIG[f"agrees_with_{lab}"] = [((r > 0) == top_is_ko(s)) if np.isfinite(r) and top_is_ko(s) is not None else np.nan
                                      for r, s in zip(SIG["r_top_minus_bottom_vs_female_signature"], SIG["slide"])]
     SIG.to_csv(out("male_signature_scores.csv"), index=False)
     S.p("Signature score: Spearman correlation, over the lipid set, between each male slide's Top-minus-Bottom profile and "
@@ -674,8 +810,8 @@ def main():
         for (u, kind), g in CV.groupby(["unit", "kind"]):
             W = g.pivot_table(index="animal_id", columns="feature", values="value")
             Wl = np.log2(W.where(W > 0))
-            for an, slides, swap in [("female", fem, [])] + [(f"male_{k}", mal, list(v)) for k, v in labelings.items()]:
-                D = pair_diffs(Wl, info, slides, ctl, mut, swap)
+            for an, prs in [("female", fem_pairs)] + [(f"male_{k}", male_pairs[k]) for k in labelings]:
+                D = pair_diffs(Wl, prs)
                 if D.empty:
                     continue
                 n = D.notna().sum()
@@ -707,6 +843,8 @@ def main():
             for nm, df in [("female_significant", sigF[cols]), ("lipid_tests", RES), ("female_vs_male", Q),
                            ("quadrant_counts_q", QC.reset_index()), ("quadrant_counts_p", QP.reset_index()),
                            ("male_signature", SIG), ("class_tests", K if crows else pd.DataFrame()),
+                           ("female_sig_vs_male", V), ("female_sig_vs_male_lipids", VJ),
+                           ("male_hallmark_metabolites", HM),
                            ("female_region_areas", A),
                            ("female_whole_adjusted", comp if comp is not None else pd.DataFrame()),
                            ("confidence_tiers", T1.rename_axis("tier").reset_index()),
