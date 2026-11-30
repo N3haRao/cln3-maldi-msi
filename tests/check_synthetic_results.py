@@ -198,6 +198,15 @@ def main():
         ok = dev < 1e-6 and len(h) == 1 and bool(h.significant_adjusted.iloc[0])
         det = f"rebuild error {dev:.1e}, adjusted log2FC {h.log2fc_adjusted.iloc[0]:+.2f}" if len(h) else f"rebuild error {dev:.1e}"
     check("09d region-area check: whole section rebuilt from regions; planted HexCer survives adjustment", ok, det)
+    # female-significant lipids vs males: the synthetic males follow the sample sheet, so the
+    # corrected labelling must agree best and flipJ must point the other way
+    ok, det = False, "missing"
+    if (d9 / "female_sig_vs_male.csv").exists():
+        V = pd.read_csv(d9 / "female_sig_vs_male.csv")
+        w = V[V.unit == "whole_section"].set_index("labeling")["spearman_r"]
+        ok = {"corrected", "flipJ"} <= set(w.index) and w["corrected"] > 0.5 and w["flipJ"] < 0 and w.idxmax() == "corrected"
+        det = ", ".join(f"{k} r={v:+.2f}" for k, v in w.items())
+    check("09d males follow the female-significant lipids under the true labels only", ok, det)
 
     # provenance: every phase recorded, all with the same code and config
     from cln3msi import provenance
